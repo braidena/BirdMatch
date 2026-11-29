@@ -3,3 +3,8 @@ scipy
 librosa
 soundfile
 matplotlib
+pytest
+# reference solution figures only:
+umap-learn
+# instructor tools (evaluate_variants.py) only:
+scikit-learn

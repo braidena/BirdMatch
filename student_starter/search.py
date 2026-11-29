@@ -7,30 +7,25 @@ TASK 3: LSHIndex / IndexedSearcher -- approximate nearest-neighbor search
                             that scales to a large dataset by avoiding
                             most of those expensive DTW comparisons.
 
-Read blackbox/audio_features.py's `summarize_features` docstring first --
-it explains why the indexed path needs a fixed-length summary vector
-instead of the raw (variable-length) MFCC sequence that DTW uses.
+Read audio_features.py's `summarize_features` docstring first -- it
+explains why the indexed path needs a fixed-length summary vector instead
+of the raw (variable-length) MFCC sequence that DTW uses.
 
 You will import your own dtw_distance from dtw.py (Task 1) here.
+
+Allowed: numpy, and Python's own lists/sets/dicts/heapq. Not allowed: any
+nearest-neighbor or LSH library (scikit-learn neighbors, FAISS, Annoy,
+datasketch, ...). See the handout.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
 
+from dataset_loader import DatasetEntry   # clip_id, label, features (n_frames, 20), summary (40,)
 from dtw import dtw_distance
-
-
-@dataclass
-class DatasetEntry:
-    """One item in the reference dataset."""
-    clip_id: str
-    label: str                 # species name (ground truth)
-    features: np.ndarray       # shape (n_frames, n_mfcc), from extract_features
-    summary: np.ndarray        # shape (2 * n_mfcc,), from summarize_features
 
 
 # ---------------------------------------------------------------------------
@@ -62,15 +57,16 @@ class NaiveSearcher:
         Parameters
         ----------
         query_features : np.ndarray, shape (n_frames, n_mfcc)
-            Feature matrix of the query clip (e.g. from
-            `extract_features`), NOT the summary vector.
+            Feature matrix of the query clip (DatasetEntry.features),
+            NOT the summary vector.
         k : int
             Number of top matches to return.
 
         Returns
         -------
         results : list of (DatasetEntry, distance) tuples
-            The k closest entries, sorted by ascending DTW distance.
+            The k closest entries, sorted by ascending DTW distance
+            (fewer than k if the dataset is smaller than k).
         """
         # TODO: implement me
         raise NotImplementedError("NaiveSearcher.query is not implemented yet")
@@ -168,19 +164,33 @@ class IndexedSearcher:
     to a candidate shortlist, then rerank only that shortlist with exact
     DTW distance (using your NaiveSearcher-style logic, or dtw_distance
     directly) to produce the final top-k.
+
+    Hint: every random hyperplane passes through the origin, and the second
+    half of a summary vector (standard deviations) is always positive. If
+    you hash the raw summaries, most of them land on the same side of most
+    hyperplanes. Subtract the mean summary vector of the dataset first (and
+    do the same to each query) -- see the handout.
     """
 
-    def __init__(self, dataset: Sequence[DatasetEntry], num_tables: int = 4, num_hyperplanes: int = 8):
+    def __init__(self, dataset: Sequence[DatasetEntry], num_tables: int = 4, num_hyperplanes: int = 8,
+                 max_rerank: int | None = None, seed: int = 0):
         """
         Build the LSH index over the dataset's summary vectors.
 
         Parameters
         ----------
         dataset : sequence of DatasetEntry
-        num_tables, num_hyperplanes : LSHIndex parameters (see above)
+        num_tables, num_hyperplanes, seed : LSHIndex parameters (see above)
+        max_rerank : int or None
+            (Part of the scaling task.) If the candidate set is larger than
+            this, keep only the max_rerank candidates whose SUMMARY vectors
+            are closest to the query's before running DTW. None means run
+            DTW on every candidate.
         """
         self.dataset = list(dataset)
         self.by_id = {entry.clip_id: entry for entry in self.dataset}
+        self.max_rerank = max_rerank
+        self.last_num_candidates = 0   # set this in query(); the benchmark reads it
         # TODO: build self.index = LSHIndex(...) and populate it from
         # self.dataset's summary vectors
         raise NotImplementedError("IndexedSearcher.__init__ is not implemented yet")

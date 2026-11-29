@@ -2,7 +2,7 @@
 dtw.py -- TASK 1
 =================
 Implement Dynamic Time Warping (DTW) distance between two MFCC feature
-matrices (as produced by blackbox/audio_features.py).
+matrices (DatasetEntry.features, as produced by audio_features.py).
 
 Background
 ----------
@@ -31,6 +31,16 @@ Define a local cost between frame i of seq_a and frame j of seq_b as the
 Euclidean distance between those two feature vectors:
 
     cost(i, j) = || seq_a[i] - seq_b[j] ||_2
+
+SPEED TIP (important): compute the whole (n, m) cost matrix ONCE, before
+the double loop, with numpy broadcasting:
+
+    diff = seq_a[:, None, :] - seq_b[None, :, :]      # shape (n, m, d)
+    cost = np.sqrt((diff * diff).sum(axis=2))          # shape (n, m)
+
+then run the dynamic program over plain Python lists (cost.tolist()).
+Calling np.linalg.norm inside the double loop is about 18x slower, and
+the benchmark runs millions of DTW cell updates.
 
 Define the cumulative cost matrix D of shape (n+1, m+1) by:
 

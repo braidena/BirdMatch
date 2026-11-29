@@ -1,0 +1,270 @@
+\documentclass[11pt]{article}
+
+\usepackage{latexsym}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{amsthm}
+\usepackage{graphicx}
+\usepackage{enumerate}
+\usepackage[hyphens]{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{verbatim}
+\usepackage{enumitem}
+\usepackage{booktabs}
+
+% Start out with \assignment{Course #}{Course Title}{Semester}{Lab #}{Lab Name}{Due Date}{Total Points}
+\newcommand{\assignment}[7]{
+ \rule{6.5in}{1pt}
+ {\bf #1:} #2 \\ %\hfill #3 \\
+ {\bf Assignment #4:} {\bf #5} \hfill \\
+ % {\bf Due Date:} #6 \\
+ {\bf Total Points:} #7 \\
+ \rule{6.5in}{1pt}
+}
+\setlength{\textwidth}{6.5in}
+\setlength{\topmargin}{0in}
+\setlength{\headheight}{0in}
+\setlength{\headsep}{0in}
+\setlength{\textheight}{9in}
+\setlength{\oddsidemargin}{0in}
+\setlength{\evensidemargin}{0in}
+\setlength{\parindent}{0in}
+\setlength{\parskip}{0.2cm}
+
+\usepackage{fancyvrb}
+\DefineVerbatimEnvironment{code}{Verbatim}{fontsize=\small}
+\usepackage[labelformat=empty]{caption}
+
+% ---- reference-solution numbers (filled in from solution/results/results.json) ----
+\input{results_macros.tex}
+
+\begin{document}
+\sloppy
+
+\assignment{CSE 4081}{Introduction to the Analysis of Algorithms}{Fall 2026}{BirdMatch}{Matching Bird Songs with DTW and LSH}{}{100}
+
+\section{Introduction}
+
+You hear a bird outside and want to know what it is. Apps like Merlin or BirdNET~\cite{birdnet} can tell you in a second, but how does a computer decide that one recording ``sounds like'' another? And once it can compare two recordings, how does it search a library of a \emph{million} of them without comparing against every single one?
+
+In this assignment you will build a small bird-song search engine from first principles. You get about 1,200 real recordings of 20 species from Xeno-canto~\cite{xc}. Given an ``unknown'' song, your program finds the most similar recordings in the collection and guesses the species. You will build two searchers and measure them against each other:
+
+\begin{enumerate}[leftmargin=2em]
+\item \textbf{Brute force with Dynamic Time Warping (DTW).} DTW~\cite{sakoe} is a dynamic program that measures how different two sequences are while allowing one to be stretched or squeezed in time. It is accurate but costs $O(nm)$ per pair, so comparing against all $N$ recordings costs $O(N\,nm)$ per query.
+\item \textbf{Locality-sensitive hashing (LSH) + DTW.} Random-hyperplane LSH~\cite{indyk,charikar} hashes a short fixed-length summary of each recording so that similar recordings tend to land in the same bucket. A query looks only at its buckets and runs DTW on that small candidate set. This ``cheap filter, then exact rerank'' pattern is how large-scale audio search works~\cite{wang}.
+\end{enumerate}
+
+You are graded on the \textbf{algorithms}: a correct DTW, a correct LSH index, and an honest measurement of how their cost grows with $N$. Species accuracy is reported and discussed, but it depends mostly on the audio features and the data, not on your code (Section~\ref{sec:expect}).
+
+\paragraph{A bit of history.} DTW comes from speech recognition: in the 1970s, Sakoe and Chiba at NEC used it to match spoken words that were said faster or slower than a stored template~\cite{sakoe}. The cepstral features you will use (MFCCs) come from the same field~\cite{davis}. LSH was introduced by Indyk and Motwani in 1998 as a way around the ``curse of dimensionality'' in nearest-neighbor search~\cite{indyk}; the random-hyperplane version you will build is due to Charikar~\cite{charikar}. Shazam's song-recognition service is a well-known industrial example of the same hash-then-verify idea~\cite{wang}. Modern bird identifiers such as BirdNET use deep neural networks and are more accurate, but their cost is not something you can analyze with Big-O; this assignment is about algorithms you can analyze.
+
+\section{From sound to numbers (provided)}
+
+The signal processing is done for you in \texttt{audio\_features.py}; you do not need to read or change it. For each recording it:
+\begin{enumerate}[leftmargin=2em]
+\item keeps the loudest 10 seconds (usually the bird),
+\item computes a spectrogram with the FFT~\cite{cooley} (how much energy is at each pitch, every 12 ms), restricted to 300\,Hz--10\,kHz,
+\item turns each spectrogram column into 20 mel-frequency cepstral coefficients (MFCCs)~\cite{davis}, a compact description of the sound's timbre at that instant, and
+\item averages every 4 columns, giving one 20-number \textbf{frame} every 46\,ms.
+\end{enumerate}
+
+So each recording becomes a \textbf{feature matrix} of shape $(n, 20)$: one row per frame, with $n \approx 200$ (between 29 and 215). Different recordings have different $n$, and the same phrase can be sung faster or slower, which is exactly why we need DTW.
+
+Each recording also has a \textbf{summary vector} of length 40: the mean and the standard deviation of each of the 20 coefficients over all its frames. It throws away all timing, but it has a fixed length, so it can be hashed.
+
+\section{The dataset}
+
+\begin{itemize}[leftmargin=2em]
+\item \textbf{Source:} Xeno-canto (\url{https://xeno-canto.org}), a public archive of bird recordings shared by volunteers. We downloaded 60 \emph{song} recordings per species (calls were left out: a bird's song and its call sound completely different) with no other species listed in the background, through the Xeno-canto API.
+\item \textbf{Licenses:} every recording has its own Creative Commons license (mostly BY-NC-SA). The recordist, license and link of each one are in \texttt{metadata.csv} and \texttt{ATTRIBUTION.md}; keep them with the data. Recordings with no-derivatives licenses were excluded, because we trim and resample the audio.
+\item \textbf{Size:} \DataClips{} recordings, \DataSpecies{} species, split into \DataReference{} \emph{reference} recordings (the searchable collection) and \DataQueries{} held-out \emph{query} recordings (the ``unknown'' songs). The split is \emph{by recordist}: all of one person's recordings of a species are on the same side, so a query is never a near-copy of a reference recording made the same morning.
+\end{itemize}
+
+Unzip \texttt{birdmatch\_dataset.zip} into a folder called \texttt{dataset}:
+\begin{code}
+dataset/
+  manifest.csv           id, label (species), recordist, split (reference/query), feature_path, n_frames
+  features/<species>/XC<id>.npy     one (n, 20) float32 feature matrix per recording
+  summaries.npz          ids and (N, 40) summary vectors
+  feature_stats.npz      normalization statistics (only needed to process NEW audio)
+  metadata.csv, ATTRIBUTION.md      source, recordist and license of every recording
+\end{code}
+
+Load it with the provided loader:
+\begin{code}
+from dataset_loader import load_dataset
+reference, queries = load_dataset("dataset")
+q = queries[0]
+q.clip_id, q.label, q.features.shape, q.summary.shape   # "XC1234", "Parus_major", (207, 20), (40,)
+\end{code}
+
+The labels of the queries are there so you can score your answers; your search code must never look at them.
+
+\section{Tasks}
+
+\subsection{Task 1: Dynamic Time Warping (25 points) --- \texttt{dtw.py}}
+
+Two recordings of the same song are rarely aligned frame for frame: one bird starts later, holds a note longer, or sings a little faster. DTW finds the cheapest way to line up two sequences $a_1..a_n$ and $b_1..b_m$, where each step either advances in both sequences or ``waits'' in one of them.
+
+Let $c(i,j) = \lVert a_i - b_j \rVert_2$ be the Euclidean distance between frame $i$ of $a$ and frame $j$ of $b$. The cumulative cost table $D$ of size $(n+1) \times (m+1)$ is
+\begin{gather*}
+D[0,0]=0,\qquad D[i,0]=D[0,j]=\infty \quad (i,j>0),\\
+D[i,j] = c(i,j) + \min\{D[i-1,j],\; D[i,j-1],\; D[i-1,j-1]\},
+\end{gather*}
+and the DTW distance is $D[n,m]$. For example, with one-dimensional frames $a=(0,1,2)$ and $b=(0,2)$:
+
+\begin{center}
+\begin{tabular}{c|cc}
+ & $b_1=0$ & $b_2=2$ \\ \hline
+$a_1=0$ & $0$ & $2$ \\
+$a_2=1$ & $1$ & $1$ \\
+$a_3=2$ & $3$ & $\mathbf{1}$
+\end{tabular}
+\qquad so $\mathrm{DTW}(a,b)=1$.
+\end{center}
+
+Implement \texttt{dtw\_distance(seq\_a, seq\_b)}. Its running time must be $O(nm)$.
+
+\textbf{Speed tip (important).} You will run hundreds of thousands of DTWs. Compute the whole $n\times m$ cost matrix \emph{once} with numpy broadcasting before the double loop, then run the dynamic program over plain Python lists:
+\begin{code}
+diff = seq_a[:, None, :] - seq_b[None, :, :]      # shape (n, m, d)
+cost = np.sqrt((diff * diff).sum(axis=2)).tolist()
+\end{code}
+Calling \texttt{np.linalg.norm} inside the double loop is about 18 times slower. A good implementation takes roughly 5--10\,ms for a pair of 200-frame recordings.
+
+\textbf{Extra credit (5 points).} Implement \texttt{dtw\_distance\_banded(seq\_a, seq\_b, radius)}, the Sakoe--Chiba band: only cells with $|i-j| \le$ \texttt{radius} are filled in, which makes DTW $O(n \cdot \texttt{radius})$. Measure how much faster it is and whether accuracy changes.
+
+\subsection{Task 2: Brute-force search (10 points) --- \texttt{search.py}}
+
+Implement \texttt{NaiveSearcher.query(query\_features, k)}: compute the DTW distance from the query to \emph{every} reference recording and return the $k$ closest as a list of \texttt{(entry, distance)} pairs sorted by distance. This is your correctness baseline. (Use \texttt{heapq.nsmallest} or a sort.)
+
+\subsection{Task 3: Locality-sensitive hashing (30 points) --- \texttt{search.py}}
+
+\paragraph{The idea.} Pick a random vector $r$ (a random hyperplane through the origin) and hash a summary vector $v$ to one bit: $h_r(v) = 1$ if $r \cdot v \ge 0$, else $0$. If the angle between two vectors $u, v$ is $\theta$, a random hyperplane separates them with probability $\theta/\pi$, so
+\[
+\Pr[h_r(u) = h_r(v)] = 1 - \theta/\pi .
+\]
+Close vectors (small $\theta$) usually get the same bit; far-apart vectors often do not. Concatenating $k$ independent bits gives a $k$-bit bucket number. Two vectors share a bucket with probability $p^k$, where $p = 1-\theta/\pi$, so a larger $k$ makes buckets more selective. Using $L$ independent tables and taking every item that shares a bucket with the query in \emph{any} table, a near neighbor is found with probability
+\[
+1 - \left(1 - p^k\right)^L ,
+\]
+so a larger $L$ brings back neighbors that one table missed.
+
+\paragraph{What to implement.}
+\begin{itemize}[leftmargin=2em]
+\item \texttt{LSHIndex}: \texttt{\_\_init\_\_} draws $L \times k$ random hyperplanes from the seeded generator (\texttt{self.rng.standard\_normal}) and creates $L$ empty hash tables (Python dicts from bucket number to a list of ids); \texttt{\_hash(vector, t)} packs the $k$ bits of table $t$ into one integer; \texttt{add} inserts an id into all $L$ tables; \texttt{candidates(query)} returns the union of the query's buckets.
+\item \texttt{IndexedSearcher}: builds an \texttt{LSHIndex} over the reference summary vectors. \texttt{query(query\_features, query\_summary, k)} gets the candidates, runs DTW only on them, and returns the $k$ closest (fewer if there are fewer candidates). Store the candidate count in \texttt{self.last\_num\_candidates}.
+\item \textbf{Center the summaries.} All hyperplanes pass through the origin, and half of each summary vector is standard deviations, which are always positive. Subtract the mean summary vector of the reference set from every vector before hashing (and from each query), or most recordings will land in the same few buckets.
+\item \textbf{\texttt{max\_rerank}} (for Task 4): when the candidate set has more than \texttt{max\_rerank} items, keep only the \texttt{max\_rerank} candidates whose summary vectors are closest to the query's (a cheap $O(|C|\,d)$ step) and run DTW on those.
+\end{itemize}
+
+Do not use any nearest-neighbor or hashing library; numpy for the dot products is fine.
+
+\subsection{Task 4: Benchmark (20 points) --- \texttt{benchmark.py}}
+
+\texttt{benchmark.py} provides the loading, a synthetic-data generator and the timing helpers; you fill in four functions and run the experiments below. Use the same queries for both methods.
+
+\begin{enumerate}[leftmargin=2em]
+\item \textbf{Species accuracy} on at least 50 held-out queries, for brute force and for LSH + DTW: top-1 (the closest match has the right species), 5-NN vote, and whether the right species is among the first 3 and first 5 \emph{distinct} species in the ranking. Compare with chance ($1/20$ for top-1, $3/20$ for top-3).
+\item \textbf{LSH recall.} For $L \in \{1,2,4,8,16\}$ and $k \in \{4,8,12,16\}$, the fraction of the brute-force top 5 that is in the LSH candidate set, and the average candidate set size as a fraction of $N$. Compute each query's brute-force top 5 once and reuse it.
+\item \textbf{Query time versus $N$} for $N$ from $10^2$ to $10^6$. Past the \DataReference{} real recordings, \texttt{synthetic\_reference} adds synthetic entries: a real recording's summary vector plus noise, sharing that recording's feature matrix (so a DTW against it costs the same as a real one). Synthetic entries are for timing only, never for accuracy. Time brute force up to $N = 3000$ only and extrapolate. Time LSH + DTW (with \texttt{max\_rerank=100}) at every $N$, and record the candidate set size.
+\item \textbf{Growth curves.} Fit $t = aN^b$ to each method (a straight line on a log--log plot) and use the fit to estimate a brute-force query at $N = 10^6$, about the size of the whole Xeno-canto archive.
+\end{enumerate}
+
+\subsection{Written report (15 points)}
+
+Two to four pages with your plots and tables, answering:
+\begin{enumerate}[leftmargin=2em]
+\item Derive the time and space complexity of \texttt{dtw\_distance}, of a brute-force query, and of an LSH + DTW query in terms of $N$, $n$, $m$, $d$, $L$, $k$ and the candidate set size $|C|$. How much memory does the LSH index need per recording?
+\item Explain your recall table using $1-(1-p^k)^L$. Which $(L,k)$ would you choose, and why?
+\item With $k$ fixed, $|C|$ grows in proportion to $N$, so an LSH query is still $O(N)$, just with a tiny constant. Show this in your data. How should $k$ grow with $N$ to keep $|C|$ roughly constant? What does \texttt{max\_rerank} trade away?
+\item DTW is the ``accurate'' method, yet on this data a plain nearest neighbor on the 40-number summary vectors gets more species right. Look at a few wrong answers and explain why matching whole 10-second clips end to end is a poor fit for bird song. (Hint: what if the two birds start their phrases at different times, or repeat a phrase a different number of times?)
+\item You will probably find that LSH + DTW gets \emph{more} species right than brute-force DTW, even though its recall of the brute-force top 5 is low. How can an approximation of a method beat the method itself? What does that say about what the summary vectors and DTW each measure?
+\item Why is a deep-learning classifier like BirdNET not a substitute for this assignment, even though it is more accurate?
+\end{enumerate}
+
+\section{What to expect}
+\label{sec:expect}
+
+These are the reference solution's numbers on the full query set, so you can sanity-check yours (your exact numbers will differ a little with the queries and random seeds you use):
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+ & Top-1 & 5-NN vote & Top-3 species & Top-5 species \\
+\midrule
+Brute-force DTW & \AccBruteTopOne & \AccBruteVote & \AccBruteTopThree & \AccBruteTopFive \\
+LSH ($L{=}\ResL$, $k{=}\ResK$) + DTW & \AccLshTopOne & \AccLshVote & \AccLshTopThree & \AccLshTopFive \\
+Summary vector, nearest neighbor & \AccSumTopOne & \AccSumVote & \AccSumTopThree & \AccSumTopFive \\
+Chance & 5\% & 5\% & 15\% & 25\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+In words: the right bird is among the three guesses \AccBruteTopThree{} of the time with brute-force DTW and \AccLshTopThree{} with LSH + DTW, well above chance but far from perfect. Some species simply sound alike (three thrushes are in the set), and the features summarize sound in a way that loses a lot of what makes a song recognizable. On the real reference set, LSH + DTW with $L=\ResL$, $k=\ResK$ sends about \ResMeanCand{} of the \DataReference{} recordings to DTW. At $N = 1000$, a brute-force query takes about \ResBruteRealS{} seconds and an LSH + DTW query about \ResLshRealS{} seconds. At $N=10^6$, brute force extrapolates to about \ResBruteBigH{} hours per query, while LSH + DTW measured \ResLshBigS{} seconds.
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\textwidth]{fig_umap.png}
+\caption{\small UMAP~\cite{umap} of the summary vectors of all recordings, one panel per species. Species that form a tight cluster are easy to match; species spread across the map are hard.}
+\end{figure}
+
+\section{Postamble}
+
+\subsection{Files}
+\begin{tabular}{l p{4.4in}}
+\texttt{dtw.py} & Task 1. Yours to complete. \\
+\texttt{search.py} & Tasks 2 and 3. Yours to complete. \\
+\texttt{benchmark.py} & Task 4. Complete the four TODO functions. \\
+\texttt{tests/} & Unit tests for Tasks 1--3. \\
+\texttt{audio\_features.py} & Provided feature extraction. Do not modify. \\
+\texttt{dataset\_loader.py} & Provided loader. Do not modify. \\
+\texttt{birdmatch\_dataset.zip} & The dataset. \\
+\end{tabular}
+
+\subsection{Execution}
+Python 3.10 or newer. Install the packages and check your code with the tests:
+\begin{code}
+pip install numpy scipy librosa soundfile matplotlib pytest
+python -m pytest tests          # all tests should pass (the banded ones skip if not attempted)
+python benchmark.py --data dataset --queries 20    # quick run; use --queries 50+ for the report
+\end{code}
+
+\subsection{Grading}
+\begin{tabular}{l r}
+Task 1: DTW (tests, $O(nm)$, reasonable speed) & 25 \\
+Task 2: brute-force search & 10 \\
+Task 3: LSH index and indexed search & 30 \\
+Task 4: benchmark experiments and plots & 20 \\
+Written report (questions 1--6) & 15 \\
+\midrule
+Total & 100 \\
+Extra credit: banded DTW with measurements & +5 \\
+\end{tabular}
+
+Your grade does not depend on how high your species accuracy is. It depends on whether your algorithms are correct, whether your measurements are honest, and whether you can explain them.
+
+\subsection{Submission}
+Submit a zip of \texttt{dtw.py}, \texttt{search.py}, \texttt{benchmark.py}, your \texttt{results.json}, your plots, and your report as a PDF. Include a \texttt{readme.txt} listing the references you used, including any AI assistance.
+
+\subsection{Proper Use of Libraries}
+\begin{tabular}{l p{5in}}
+Allowed & numpy (arrays, dot products, broadcasting, random numbers); Python lists, tuples, sets, dicts, \texttt{heapq}, \texttt{collections}; matplotlib or any plotting package for figures. \\
+Not allowed & any DTW package (\texttt{dtw-python}, \texttt{fastdtw}, \texttt{librosa.sequence.dtw}, \texttt{tslearn}, \ldots); any nearest-neighbor or LSH package (scikit-learn \texttt{neighbors}, FAISS, Annoy, \texttt{datasketch}, \ldots); \texttt{scipy.spatial}. \\
+\end{tabular}
+
+If you are in doubt, please consult your instructor.
+
+\begin{thebibliography}{9}
+\bibitem{cooley} J.~W. Cooley and J.~W. Tukey, ``An algorithm for the machine calculation of complex Fourier series,'' \emph{Math.\ Comput.}, 19(90):297--301, 1965.
+\bibitem{davis} S.~B. Davis and P. Mermelstein, ``Comparison of parametric representations for monosyllabic word recognition in continuously spoken sentences,'' \emph{IEEE Trans.\ ASSP}, 28(4):357--366, 1980.
+\bibitem{sakoe} H. Sakoe and S. Chiba, ``Dynamic programming algorithm optimization for spoken word recognition,'' \emph{IEEE Trans.\ ASSP}, 26(1):43--49, 1978.
+\bibitem{indyk} P. Indyk and R. Motwani, ``Approximate nearest neighbors: towards removing the curse of dimensionality,'' \emph{Proc.\ STOC}, 604--613, 1998.
+\bibitem{charikar} M.~S. Charikar, ``Similarity estimation techniques from rounding algorithms,'' \emph{Proc.\ STOC}, 380--388, 2002.
+\bibitem{wang} A. Wang, ``An industrial-strength audio search algorithm,'' \emph{Proc.\ ISMIR}, 2003.
+\bibitem{xc} Xeno-canto Foundation, ``Xeno-canto: sharing wildlife sounds from around the world,'' \url{https://xeno-canto.org}.
+\bibitem{umap} L. McInnes, J. Healy, and J. Melville, ``UMAP: Uniform manifold approximation and projection for dimension reduction,'' arXiv:1802.03426, 2018.
+\bibitem{birdnet} S. Kahl, C.~M. Wood, M. Eibl, and H. Klinck, ``BirdNET: A deep learning solution for avian diversity monitoring,'' \emph{Ecol.\ Inform.}, 61:101236, 2021.
+\end{thebibliography}
+
+\end{document}

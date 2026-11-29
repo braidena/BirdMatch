@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+solution/results/dtw_query_ref.npz
+handout/*.aux
+handout/*.log
+handout/*.out
+dist/

@@ -10,11 +10,11 @@ Sylvia atricapilla
 Phylloscopus collybita
 Luscinia megarhynchos
 Cardinalis cardinalis
-Cyanocitta cristata
+Alauda arvensis
 Zonotrichia albicollis
 Melospiza melodia
 Poecile atricapillus
-Corvus corax
+Turdus philomelos
 Strix aluco
 Cuculus canorus
 Passer domesticus

@@ -5,7 +5,19 @@ Reference solution: DTW distance (Task 1).
 from __future__ import annotations
 
 import numpy as np
-from scipy.spatial.distance import cdist
+
+
+def cost_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """
+    All frame-to-frame Euclidean distances, shape (n, m), vectorized: one
+    (n, m) broadcast per feature dimension, summed. Exact (a clip against
+    itself gives 0), and avoids building an (n, m, d) temporary.
+    """
+    sq = np.zeros((a.shape[0], b.shape[0]))
+    for k in range(a.shape[1]):
+        diff = a[:, k, None] - b[None, :, k]
+        sq += diff * diff
+    return np.sqrt(sq)
 
 
 def dtw_distance(seq_a: np.ndarray, seq_b: np.ndarray) -> float:
@@ -19,7 +31,7 @@ def dtw_distance(seq_a: np.ndarray, seq_b: np.ndarray) -> float:
     """
     a = np.asarray(seq_a, dtype=np.float64)
     b = np.asarray(seq_b, dtype=np.float64)
-    cost = cdist(a, b).tolist()
+    cost = cost_matrix(a, b).tolist()
     n, m = len(cost), len(cost[0])
     inf = float("inf")
 
@@ -42,7 +54,7 @@ def dtw_distance_banded(seq_a: np.ndarray, seq_b: np.ndarray, radius: int) -> fl
     n, m = len(a), len(b)
     if radius < abs(n - m):
         raise ValueError("radius must be >= |n - m| for a finite alignment to exist")
-    cost = cdist(a, b).tolist()
+    cost = cost_matrix(a, b).tolist()
     inf = float("inf")
 
     prev = [0.0] + [inf] * m

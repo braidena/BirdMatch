@@ -272,15 +272,19 @@ def clip_features(
 #
 # Why: z-scoring every clip across time removes the clip's average spectrum,
 # which is the most species-specific thing in it. These variants keep the
-# absolute spectral shape, restrict to the 1-10 kHz band where most songbird
-# energy lives (this also drops low-frequency wind/traffic rumble that would
-# otherwise make recordings from the same noisy place look alike), and are
-# standardized ONCE across the whole reference set (`fit_standardizer`)
+# absolute spectral shape, restrict to the 300 Hz - 10 kHz band (low enough
+# for owls and cuckoos, high enough to drop most wind/traffic rumble that
+# would otherwise make recordings from the same noisy place look alike), and
+# are standardized ONCE across the whole reference set (`fit_standardizer`)
 # instead of once per clip.
 # ---------------------------------------------------------------------------
 
-FMIN, FMAX = 1000.0, 10000.0
-VARIANTS = ("mfcc", "mfcc_cmn", "pcen", "logmel_floor")
+FMIN, FMAX = 300.0, 10000.0
+VARIANTS = ("mfcc", "mfcc_cmn", "pcen", "logmel_floor", "pcen_a50", "pcen_a30")
+
+# pcen_aXX = pcen, then keep only the loudest XX% of (pooled) frames, in time
+# order. Drops the gaps between phrases and makes DTW 2-3x cheaper.
+ACTIVE_FRACTION = {"pcen_a50": 0.5, "pcen_a30": 0.3}
 
 
 def variant_features(waveform: np.ndarray, sr: int, variant: str) -> np.ndarray:
@@ -293,7 +297,11 @@ def variant_features(waveform: np.ndarray, sr: int, variant: str) -> np.ndarray:
                  (designed for bioacoustics; suppresses steady background noise)
     logmel_floor 40-band log-mel spectrogram minus its per-band median over
                  time (removes the stationary noise floor)
+    pcen_a50/a30 same as pcen here; the loudest-frames selection happens after
+                 pooling, in `raw_variant_features`
     """
+    if variant in ACTIVE_FRACTION:
+        variant = "pcen"
     kw = dict(y=waveform, sr=sr, n_fft=DEFAULT_N_FFT, hop_length=DEFAULT_HOP_LENGTH,
               fmin=FMIN, fmax=min(FMAX, sr / 2 - 1))
     if variant in ("mfcc", "mfcc_cmn"):
@@ -315,7 +323,21 @@ def raw_variant_features(path, variants=VARIANTS, max_seconds=DEFAULT_MAX_SECOND
     """Decode `path` once and return {variant: pooled un-standardized features}."""
     waveform, sr = load_audio(path)
     waveform = loudest_window(waveform, sr, max_seconds)
-    return {v: pool_frames(variant_features(waveform, sr, v), pool) for v in variants}
+    out = {}
+    loudness = None
+    for v in variants:
+        feats = pool_frames(variant_features(waveform, sr, v), pool)
+        if v in ACTIVE_FRACTION:
+            if loudness is None:
+                rms = librosa.feature.rms(y=waveform, frame_length=DEFAULT_N_FFT,
+                                          hop_length=DEFAULT_HOP_LENGTH)[0]
+                loudness = pool_frames(rms[:, None], pool)[:, 0]
+            n = min(len(loudness), feats.shape[0])
+            keep = max(1, int(round(ACTIVE_FRACTION[v] * n)))
+            idx = np.sort(np.argsort(loudness[:n])[-keep:])
+            feats = feats[idx]
+        out[v] = feats
+    return out
 
 
 def fit_standardizer(feature_matrices) -> tuple[np.ndarray, np.ndarray]:
